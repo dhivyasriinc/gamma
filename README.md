@@ -4,6 +4,8 @@
 
 Built with React 18 + TypeScript + Vite on the front end and Express 4 on the back end. It runs locally on the built-in `node:sqlite` file, or on Vercel with hosted libSQL (Turso) and Blob storage — no native modules required.
 
+**Live:** [gamma-dhivyasri.vercel.app](https://gamma-dhivyasri.vercel.app) — open signups, every account isolated.
+
 ---
 
 ## Features
@@ -89,9 +91,9 @@ The server automatically switches drivers: if `TURSO_DATABASE_URL` is set it tal
 
 ### 1. Create the database
 
-1. Sign in at [app.turso.tech](https://app.turso.tech) (free).
-2. Create a database (for example `gamma`).
-3. Copy its **Database URL** (`libsql://…`) and create a **token**.
+**Easiest:** in the Vercel dashboard open **Storage → Marketplace → Turso**, install it (accept the terms), then create a database. Vercel injects `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` into the project automatically — skip to step 2.
+
+**Manual:** sign in at [app.turso.tech](https://app.turso.tech) (free), create a database, then copy its **Database URL** (`libsql://…`) and create a **token**.
 
 ### 2. Create the Blob store
 

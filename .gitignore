@@ -3,12 +3,12 @@ dist
 .data
 .data-*
 .env
+.env.*
+!.env.example
 *.local
 .DS_Store
 Thumbs.db
 *.log
 screenshots
 desktop.ini
-
 .vercel
-.env*

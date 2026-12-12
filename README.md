@@ -2,7 +2,7 @@
 
 **Your AI day, organized.** Gamma is a personal AI calendar, short-notes workspace, encrypted PDF vault and credentials locker — multi-user, mobile-first and installable as a PWA.
 
-Built with React 18 + TypeScript + Vite on the front end and Express 4 + `node:sqlite` on the back end. No external database, no native modules, no cloud dependencies.
+Built with React 18 + TypeScript + Vite on the front end and Express 4 on the back end. It runs locally on the built-in `node:sqlite` file, or on Vercel with hosted libSQL (Turso) and Blob storage — no native modules required.
 
 ---
 
@@ -52,7 +52,7 @@ Built with React 18 + TypeScript + Vite on the front end and Express 4 + `node:s
 
 ## Quick start
 
-Requirements: **Node.js 24+** (for the built-in `node:sqlite` module) and npm.
+Requirements: **Node.js 22.5+** (Node 24 recommended) and npm. Local development uses the built-in `node:sqlite` module; the hosted build uses Turso instead.
 
 ```bash
 npm install
@@ -75,6 +75,63 @@ Open <http://localhost:8787>.
 
 ---
 
+## Deploy free on Vercel + Turso
+
+Vercel functions have no persistent disk, so the deployed app uses two managed free tiers:
+
+| Piece | Local | Vercel |
+| --- | --- | --- |
+| Database | `.data/gamma.db` (`node:sqlite`) | **Turso** (hosted libSQL) |
+| Encrypted PDFs | `.data/uploads` | **Vercel Blob** |
+| UI | Express static / Vite | Vercel static + PWA CDN |
+
+The server automatically switches drivers: if `TURSO_DATABASE_URL` is set it talks to Turso; otherwise it uses the local file. Same API, same tests.
+
+### 1. Create the database
+
+1. Sign in at [app.turso.tech](https://app.turso.tech) (free).
+2. Create a database (for example `gamma`).
+3. Copy its **Database URL** (`libsql://…`) and create a **token**.
+
+### 2. Create the Blob store
+
+In Vercel → your project → **Storage** → create a **Blob** store and connect it to the project. Vercel adds `BLOB_READ_WRITE_TOKEN` automatically. PDFs are AES-256-GCM encrypted *before* they reach Blob, so the stored objects are ciphertext only.
+
+### 3. Import and configure
+
+1. Import the GitHub repo at [vercel.com/new](https://vercel.com/new). The included `vercel.json` builds the Vite app and routes `/api/*` to `api/index.js`.
+2. Add these environment variables:
+
+| Name | Value |
+| --- | --- |
+| `TURSO_DATABASE_URL` | `libsql://…` from Turso |
+| `TURSO_AUTH_TOKEN` | Turso token |
+| `BLOB_READ_WRITE_TOKEN` | added by the Blob store |
+| `JWT_SECRET` | long random string |
+| `FILE_ENCRYPTION_KEY` | a **different** long random string |
+| `COOKIE_SECURE` | `true` |
+| `UPLOAD_MAX_MB` | `4` |
+| `VITE_UPLOAD_MAX_MB` | `4` |
+| `ALLOW_DEMO` | `true` or `false` |
+
+Generate secrets with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
+
+3. Deploy. The schema is created automatically on the first request; `/api/health` reports the active database driver.
+
+### Notes for the hosted build
+
+- Vercel caps function request bodies at ~4.5 MB, hence the **4 MB** upload ceiling. Raise it only if your plan supports larger function payloads.
+- Keep `FILE_ENCRYPTION_KEY` stable: changing it makes existing encrypted PDFs unreadable.
+- Sessions are signed with `JWT_SECRET`; rotating it signs everyone out.
+- **Anyone with the URL can create an account**, and every account is fully isolated. Set `ALLOW_DEMO=false` to hide the demo button, or add an email allowlist in `server/routes/auth.js` if you want invite-only access.
+- To verify a deployment: `node scripts/smoke.mjs https://your-app.vercel.app`.
+
+---
+
 ## Scripts
 
 | Script | What it does |
@@ -87,6 +144,7 @@ Open <http://localhost:8787>.
 | `npm run preview` | Preview the built front end with Vite |
 | `npm run icons` | Regenerate PWA icons into `public/icons` |
 | `npm run db:reset` | Delete the local SQLite database and uploads |
+| `npm run deploy` | Deploy to Vercel with the Vercel CLI |
 
 ### Smoke tests
 
@@ -107,10 +165,14 @@ Copy `.env.example` to `.env`. Everything is optional locally.
 | --- | --- | --- |
 | `PORT` | `8787` | API / production server port |
 | `APP_ORIGIN` | — | Comma-separated extra origins allowed to call the API |
-| `JWT_SECRET` | dev fallback | HS256 session signing secret — **set in production** |
+| `JWT_SECRET` | dev fallback | HS256 session signing secret — **required in production** |
 | `FILE_ENCRYPTION_KEY` | falls back to `JWT_SECRET` | Key material for PDFs encrypted at rest |
-| `DATA_DIR` | `.data` | SQLite database + encrypted uploads |
-| `UPLOAD_MAX_MB` | `25` | Max PDF upload size |
+| `DATA_DIR` | `.data` | Local SQLite database + encrypted uploads |
+| `TURSO_DATABASE_URL` | — | Hosted libSQL URL; switches the app to Turso |
+| `TURSO_AUTH_TOKEN` | — | Turso access token |
+| `BLOB_READ_WRITE_TOKEN` | — | Vercel Blob token for encrypted PDF storage |
+| `UPLOAD_MAX_MB` | `25` (`4` on Vercel) | Max PDF upload size (server) |
+| `VITE_UPLOAD_MAX_MB` | `25` | Max PDF upload size shown in the UI |
 | `COOKIE_SECURE` | `false` | Set `true` behind HTTPS |
 | `ALLOW_DEMO` | `true` | Show the demo workspace button on sign-in |
 | `AI_LLM_ENABLED` | `false` | Enable the optional LLM answer layer |
@@ -129,11 +191,15 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 ## Project structure
 
 ```
+api/
+  index.js            Vercel serverless entry (re-exports the Express app)
 server/
-  index.js            Express app, security headers, SPA fallback
-  db.js               Schema, migrations-by-IF-NOT-EXISTS, query helpers
+  app.js              Express app, security headers, routes, SPA fallback
+  index.js            Local / long-lived server entry (opens a socket)
+  db.js               Schema + async query helpers (node:sqlite or Turso)
   lib/
     security.js       scrypt hashing, HS256 JWT, requireAuth, same-origin, rate limits
+    storage.js        Encrypted PDF storage (local disk or Vercel Blob)
     ai.js             Deterministic intent parser + optional LLM layer
     mappers.js        Row → API shape
   routes/
@@ -173,7 +239,7 @@ scripts/
 - **Sessions**: HS256 JWT in a 30-day `HttpOnly`, `SameSite=Lax` cookie; `Secure` in production.
 - **Isolation**: `requireAuth` on every API route and `WHERE user_id = ?` on every query.
 - **Mutations**: same-origin enforcement on non-GET requests; per-user/IP rate limits on login and chat.
-- **PDFs**: magic-byte validation, encrypted on disk with AES-256-GCM, ownership-checked on every read.
+- **PDFs**: magic-byte validation, encrypted with AES-256-GCM before being written to disk or Vercel Blob, ownership-checked on every read.
 - **Shares**: 256-bit random tokens with a configurable expiry; no listing endpoint.
 - **Credentials**: encrypted in the browser before upload. The server can store and return the ciphertext blob but cannot decrypt it.
 - **Vault PIN**: PBKDF2-derived key held in memory only; auto-lock on idle, manual lock, or tab close.
@@ -186,5 +252,5 @@ For production, set strong `JWT_SECRET` / `FILE_ENCRYPTION_KEY`, serve over HTTP
 ## Notes
 
 - `node:sqlite` prints an `ExperimentalWarning` on Node 24; it is expected and harmless.
-- Data lives in `.data/gamma.db` plus `.data/uploads/`. Run `npm run db:reset` to start clean.
+- Locally, data lives in `.data/gamma.db` plus `.data/uploads/`. Run `npm run db:reset` to start clean. On Vercel, the same data lives in Turso and Vercel Blob.
 - The deterministic AI parser handles scheduling, rescheduling, highlights, applications, notes, queries and summaries. Free-form questions fall back to summaries unless `AI_LLM_ENABLED=true`.

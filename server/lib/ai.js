@@ -301,8 +301,8 @@ function titleMatches(candidate, needle) {
 /*  Data lookups                                                       */
 /* ------------------------------------------------------------------ */
 
-function tasksAround(userId, ref) {
-  return many(
+async function tasksAround(userId, ref) {
+  return await many(
     `SELECT * FROM tasks
       WHERE user_id = ? AND date BETWEEN ? AND ?
       ORDER BY date ASC, COALESCE(time, '99:99') ASC`,
@@ -312,15 +312,15 @@ function tasksAround(userId, ref) {
   )
 }
 
-function findTask(userId, ref, { title, date, weekday, includeDone = false }) {
-  let rows = tasksAround(userId, ref)
+async function findTask(userId, ref, { title, date, weekday, includeDone = false }) {
+  let rows = await tasksAround(userId, ref)
   if (!includeDone) rows = rows.filter((row) => !row.done)
   if (date) rows = rows.filter((row) => row.date === plainDate(date))
   if (weekday !== undefined) rows = rows.filter((row) => getDay(parseISO(row.date)) === weekday)
   if (title) {
     const matches = rows.filter((row) => titleMatches(row.title, title))
     if (matches.length) return matches[0]
-    const broad = many(
+    const broad = await many(
       `SELECT * FROM tasks WHERE user_id = ? AND lower(title) LIKE ? ORDER BY date ASC LIMIT 5`,
       userId,
       `%${normalizeTitle(title) || lower(title)}%`,
@@ -330,8 +330,8 @@ function findTask(userId, ref, { title, date, weekday, includeDone = false }) {
   return rows[0] ?? null
 }
 
-function findEvent(userId, ref, { title, date }) {
-  let rows = many(
+async function findEvent(userId, ref, { title, date }) {
+  let rows = await many(
     'SELECT * FROM events WHERE user_id = ? ORDER BY date ASC',
     userId,
   )
@@ -344,8 +344,8 @@ function findEvent(userId, ref, { title, date }) {
   return upcoming[0] ?? rows[0] ?? null
 }
 
-function findNote(userId, title) {
-  const rows = many('SELECT * FROM notes WHERE user_id = ? ORDER BY updated_at DESC', userId)
+async function findNote(userId, title) {
+  const rows = await many('SELECT * FROM notes WHERE user_id = ? ORDER BY updated_at DESC', userId)
   if (title) {
     const matches = rows.filter(
       (row) => titleMatches(row.title, title) || titleMatches(row.body.slice(0, 80), title),
@@ -359,13 +359,13 @@ function findNote(userId, title) {
 /*  Mutations                                                          */
 /* ------------------------------------------------------------------ */
 
-function createTask(userId, { title, date, time, color, priority, notes = '' }) {
+async function createTask(userId, { title, date, time, color, priority, notes = '' }) {
   const stamp = nowIso()
   const id = uid()
   const finalColor = ensureColor(color, 'slate')
   const finalPriority =
     priority || (finalColor === 'red' || /\b(urgent|asap|important|deadline)\b/i.test(title) ? 'urgent' : 'normal')
-  run(
+  await run(
     `INSERT INTO tasks (id, user_id, title, notes, date, time, color, priority, done, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
     id,
@@ -379,12 +379,12 @@ function createTask(userId, { title, date, time, color, priority, notes = '' }) 
     stamp,
     stamp,
   )
-  return one('SELECT * FROM tasks WHERE id = ?', id)
+  return await one('SELECT * FROM tasks WHERE id = ?', id)
 }
 
-function upsertHighlight(userId, date, color) {
+async function upsertHighlight(userId, date, color) {
   const stamp = nowIso()
-  run(
+  await run(
     `INSERT INTO highlights (id, user_id, date, color, label, created_at)
      VALUES (?, ?, ?, ?, '', ?)
      ON CONFLICT(user_id, date) DO UPDATE SET color = excluded.color`,
@@ -394,12 +394,12 @@ function upsertHighlight(userId, date, color) {
     ensureColor(color, 'red'),
     stamp,
   )
-  return one('SELECT * FROM highlights WHERE user_id = ? AND date = ?', userId, plainDate(date))
+  return await one('SELECT * FROM highlights WHERE user_id = ? AND date = ?', userId, plainDate(date))
 }
 
-function addDone(userId, text, date) {
+async function addDone(userId, text, date) {
   const id = uid()
-  run(
+  await run(
     'INSERT INTO done_items (id, user_id, text, date, created_at) VALUES (?, ?, ?, ?, ?)',
     id,
     userId,
@@ -407,7 +407,7 @@ function addDone(userId, text, date) {
     plainDate(date),
     nowIso(),
   )
-  return one('SELECT * FROM done_items WHERE id = ?', id)
+  return await one('SELECT * FROM done_items WHERE id = ?', id)
 }
 
 /* ------------------------------------------------------------------ */
@@ -425,7 +425,7 @@ function eventLine(row) {
   return bullet(`${prettyDate(parseISO(row.date))} — ${row.title} · ${cap(row.status)}`)
 }
 
-function answerQuery(ctx) {
+async function answerQuery(ctx) {
   const { userId, message, ref } = ctx
   const text = lower(message)
   const dates = findDates(message, ref)
@@ -434,8 +434,8 @@ function answerQuery(ctx) {
   let title = ''
 
   if (/\b(password|credential|login|locker)\b/.test(text)) {
-    const count = one('SELECT COUNT(*) AS n FROM credentials WHERE user_id = ?', userId)?.n ?? 0
-    const vault = one('SELECT user_id FROM vaults WHERE user_id = ?', userId)
+    const count = await one('SELECT COUNT(*) AS n FROM credentials WHERE user_id = ?', userId)?.n ?? 0
+    const vault = await one('SELECT user_id FROM vaults WHERE user_id = ?', userId)
     return {
       reply: `Your locker holds **${count} ${count === 1 ? 'credential' : 'credentials'}**. For safety I can never read or reveal them — they are decrypted only on your device with your vault PIN${
         vault ? '' : '. Your vault PIN has not been set up yet.'
@@ -445,7 +445,7 @@ function answerQuery(ctx) {
   }
 
   if (/\b(pdf|pdfs|document|documents|vault|file|files)\b/.test(text)) {
-    const rows = many(
+    const rows = await many(
       'SELECT name, size, created_at FROM pdfs WHERE user_id = ? ORDER BY created_at DESC LIMIT 6',
       userId,
     )
@@ -456,7 +456,7 @@ function answerQuery(ctx) {
   }
 
   if (/\b(note|notes|jot|memo)\b/.test(text)) {
-    const rows = many(
+    const rows = await many(
       'SELECT title, body, updated_at FROM notes WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC LIMIT 6',
       userId,
     )
@@ -467,7 +467,7 @@ function answerQuery(ctx) {
 
   if (/\b(done|finished|completed|progress|wins)\b/.test(text)) {
     const date = targetDate ?? ref
-    const rows = many(
+    const rows = await many(
       'SELECT text FROM done_items WHERE user_id = ? AND date = ? ORDER BY created_at DESC LIMIT 8',
       userId,
       plainDate(date),
@@ -478,7 +478,7 @@ function answerQuery(ctx) {
   }
 
   if (/\b(event|events|applied|application|shortlist|interview)\b/.test(text)) {
-    const rows = many(
+    const rows = await many(
       'SELECT * FROM events WHERE user_id = ? AND date >= ? ORDER BY date ASC LIMIT 6',
       userId,
       plainDate(addDays(ref, -1)),
@@ -490,13 +490,13 @@ function answerQuery(ctx) {
   }
 
   if (targetDate && /\b(on|for|at|schedule|have|what)\b/.test(text)) {
-    const tasks = many(
+    const tasks = await many(
       'SELECT * FROM tasks WHERE user_id = ? AND date = ? ORDER BY COALESCE(time, \'99:99\') ASC',
       userId,
       plainDate(targetDate),
     )
-    const events = many('SELECT * FROM events WHERE user_id = ? AND date = ?', userId, plainDate(targetDate))
-    const highlight = one('SELECT * FROM highlights WHERE user_id = ? AND date = ?', userId, plainDate(targetDate))
+    const events = await many('SELECT * FROM events WHERE user_id = ? AND date = ?', userId, plainDate(targetDate))
+    const highlight = await one('SELECT * FROM highlights WHERE user_id = ? AND date = ?', userId, plainDate(targetDate))
     if (!tasks.length && !events.length && !highlight) {
       return { reply: `**${prettyDate(targetDate)}** is clear — nothing scheduled. Want me to add something?`, action: null }
     }
@@ -509,21 +509,21 @@ function answerQuery(ctx) {
 
   // Default: upcoming week
   const end = addDays(ref, 7)
-  const tasks = many(
+  const tasks = await many(
     `SELECT * FROM tasks WHERE user_id = ? AND done = 0 AND date BETWEEN ? AND ?
      ORDER BY date ASC, COALESCE(time, '99:99') ASC LIMIT 8`,
     userId,
     plainDate(ref),
     plainDate(end),
   )
-  const events = many(
+  const events = await many(
     'SELECT * FROM events WHERE user_id = ? AND date BETWEEN ? AND ? ORDER BY date ASC LIMIT 5',
     userId,
     plainDate(ref),
     plainDate(end),
   )
   const highlightCount =
-    one('SELECT COUNT(*) AS n FROM highlights WHERE user_id = ? AND date BETWEEN ? AND ?', userId, plainDate(ref), plainDate(end))
+    await one('SELECT COUNT(*) AS n FROM highlights WHERE user_id = ? AND date BETWEEN ? AND ?', userId, plainDate(ref), plainDate(end))
       ?.n ?? 0
   if (!tasks.length && !events.length) {
     return {
@@ -548,7 +548,7 @@ function answerQuery(ctx) {
 const QUERY_START =
   /^(what|which|show|list|tell me|how many|do i have|does|when is|when's|whens|any|give me|summarise|summarize|what's|whats|where is)\b/
 
-export function runAssistant({ userId, message, localDate }) {
+export async function runAssistant({ userId, message, localDate }) {
   const ref = todayFrom(localDate)
   const text = clean(message)
   const t = lower(text)
@@ -561,7 +561,7 @@ export function runAssistant({ userId, message, localDate }) {
 
   if (!text) return { reply: 'Tell me what you would like to do — schedule a task, move one, highlight a date, or ask about your week.', action: null }
 
-  if (isQuery) return answerQuery(ctx)
+  if (isQuery) return await answerQuery(ctx)
 
   /* ---------------- highlight ---------------- */
   const mentionsHighlight = /\b(highlight|unhighlight|colour|color)\b/.test(t)
@@ -576,14 +576,14 @@ export function runAssistant({ userId, message, localDate }) {
     const wantsRemove =
       /\b(remove|clear|delete|unhighlight|no highlight|without)\b/.test(t) || /\bno\b/.test(t) && /\bhighlight\b/.test(t)
     if (wantsRemove) {
-      run('DELETE FROM highlights WHERE user_id = ? AND date = ?', userId, plainDate(date))
+      await run('DELETE FROM highlights WHERE user_id = ? AND date = ?', userId, plainDate(date))
       return {
         reply: `Removed the highlight from **${prettyDate(date)}**.`,
         action: { type: 'highlight.removed', label: 'Highlight cleared', detail: prettyDate(date) },
       }
     }
     const color = colorFrom(text) ?? 'red'
-    upsertHighlight(userId, date, color)
+    await upsertHighlight(userId, date, color)
     return {
       reply: `Highlighted **${prettyDate(date)}** in **${color}**. It will glow on your calendar.`,
       action: { type: 'highlight.set', label: 'Date highlighted', detail: prettyDate(date), date: plainDate(date), color },
@@ -612,7 +612,7 @@ export function runAssistant({ userId, message, localDate }) {
     const status = statusFrom(text)
     const stamp = nowIso()
     const id = uid()
-    run(
+    await run(
       `INSERT INTO events (id, user_id, title, org, date, status, notes, color, created_at, updated_at)
        VALUES (?, ?, ?, '', ?, ?, '', ?, ?, ?)`,
       id,
@@ -638,7 +638,7 @@ export function runAssistant({ userId, message, localDate }) {
     if (!body) return { reply: 'What should I note down?', action: null }
     const stamp = nowIso()
     const id = uid()
-    run(
+    await run(
       'INSERT INTO notes (id, user_id, title, body, color, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
       id,
       userId,
@@ -675,15 +675,15 @@ export function runAssistant({ userId, message, localDate }) {
     }
     const isEvent = /\bevent\b/.test(t)
     if (isEvent) {
-      const event = findEvent(userId, ref, { title, date: undefined })
+      const event = await findEvent(userId, ref, { title, date: undefined })
       if (!event) return { reply: 'I could not find a tracked event to move. Check **Events Applied** and use Edit if it is a new one.', action: null }
-      run('UPDATE events SET date = ?, updated_at = ? WHERE id = ? AND user_id = ?', plainDate(target), nowIso(), event.id, userId)
+      await run('UPDATE events SET date = ?, updated_at = ? WHERE id = ? AND user_id = ?', plainDate(target), nowIso(), event.id, userId)
       return {
         reply: `Moved **${event.title}** to **${prettyDate(target)}**.`,
         action: { type: 'event.updated', label: 'Event rescheduled', detail: `${event.title} → ${prettyDate(target)}`, date: plainDate(target), color: 'violet' },
       }
     }
-    const task = findTask(userId, ref, {
+    const task = await findTask(userId, ref, {
       title: title && !/^(my|the|it|that|this)$/i.test(title) ? title : undefined,
       weekday: sourceWeekday,
     })
@@ -693,7 +693,7 @@ export function runAssistant({ userId, message, localDate }) {
         action: null,
       }
     }
-    run('UPDATE tasks SET date = ?, updated_at = ? WHERE id = ? AND user_id = ?', plainDate(target), nowIso(), task.id, userId)
+    await run('UPDATE tasks SET date = ?, updated_at = ? WHERE id = ? AND user_id = ?', plainDate(target), nowIso(), task.id, userId)
     return {
       reply: `Moved **${task.title}** from ${prettyDate(parseISO(task.date))} to **${prettyDate(target)}**.`,
       action: { type: 'task.updated', label: 'Task rescheduled', detail: `${task.title} → ${prettyDate(target)}`, date: plainDate(target), color: task.color },
@@ -707,20 +707,20 @@ export function runAssistant({ userId, message, localDate }) {
     const withoutCommand = text.replace(/^.*?\b(delete|remove|cancel|discard)\b\s*/i, '')
     const title = quoted?.[1] ?? extractTitle(withoutCommand, dates[0]?.raw, timeInfo.raw, false)
     if (/\bnote\b/.test(t)) {
-      const note = findNote(userId, title.replace(/\bnote\b/gi, '').trim())
+      const note = await findNote(userId, title.replace(/\bnote\b/gi, '').trim())
       if (!note) return { reply: 'I could not find a matching note to delete.', action: null }
-      run('DELETE FROM notes WHERE id = ? AND user_id = ?', note.id, userId)
+      await run('DELETE FROM notes WHERE id = ? AND user_id = ?', note.id, userId)
       return { reply: `Deleted the note **${note.title || 'Untitled note'}**.`, action: { type: 'note.deleted', label: 'Note deleted', detail: note.title || 'Untitled note' } }
     }
     if (/\bevent\b/.test(t)) {
-      const event = findEvent(userId, ref, { title: title.replace(/\bevent\b/gi, '').trim(), date: targetDate })
+      const event = await findEvent(userId, ref, { title: title.replace(/\bevent\b/gi, '').trim(), date: targetDate })
       if (!event) return { reply: 'I could not find a matching event to delete.', action: null }
-      run('DELETE FROM events WHERE id = ? AND user_id = ?', event.id, userId)
+      await run('DELETE FROM events WHERE id = ? AND user_id = ?', event.id, userId)
       return { reply: `Deleted **${event.title}** from Events Applied.`, action: { type: 'event.deleted', label: 'Event deleted', detail: event.title } }
     }
-    const task = findTask(userId, ref, { title, date: targetDate })
+    const task = await findTask(userId, ref, { title, date: targetDate })
     if (!task) return { reply: 'I could not find a matching task. Name it in quotes for an exact match, for example **“Delete “Gym””**.', action: null }
-    run('DELETE FROM tasks WHERE id = ? AND user_id = ?', task.id, userId)
+    await run('DELETE FROM tasks WHERE id = ? AND user_id = ?', task.id, userId)
     return {
       reply: `Deleted **${task.title}** from ${prettyDate(parseISO(task.date))}.`,
       action: { type: 'task.deleted', label: 'Task deleted', detail: task.title },
@@ -729,10 +729,10 @@ export function runAssistant({ userId, message, localDate }) {
 
   /* ---------------- complete / log done ---------------- */
   if (/\b(complete|completed|finish|finished|done|mark)\b/.test(t)) {
-    const task = findTask(userId, ref, { title: extractTitle(text, dates[0]?.raw, null, true), date: dates[0]?.date })
+    const task = await findTask(userId, ref, { title: extractTitle(text, dates[0]?.raw, null, true), date: dates[0]?.date })
     if (task && /\b(task|mark|complete|finish)\b/.test(t)) {
-      run('UPDATE tasks SET done = 1, updated_at = ? WHERE id = ? AND user_id = ?', nowIso(), task.id, userId)
-      addDone(userId, task.title, parseISO(task.date))
+      await run('UPDATE tasks SET done = 1, updated_at = ? WHERE id = ? AND user_id = ?', nowIso(), task.id, userId)
+      await addDone(userId, task.title, parseISO(task.date))
       return {
         reply: `Marked **${task.title}** as done — I also logged it under **Things I Done** for ${prettyDate(parseISO(task.date))}.`,
         action: { type: 'task.completed', label: 'Task completed', detail: task.title, date: task.date, color: 'green' },
@@ -747,7 +747,7 @@ export function runAssistant({ userId, message, localDate }) {
     if (!doneText || doneText === 'Untitled task') {
       return { reply: 'What did you finish? Try **“I finished the design review”**.', action: null }
     }
-    addDone(userId, cap(doneText), dates[0]?.date ?? ref)
+    await addDone(userId, cap(doneText), dates[0]?.date ?? ref)
     return {
       reply: `Nice work — logged **${cap(doneText)}** under **Things I Done**.`,
       action: { type: 'done.created', label: 'Progress logged', detail: cap(doneText), color: 'green' },
@@ -764,14 +764,14 @@ export function runAssistant({ userId, message, localDate }) {
     const color = colorFrom(text) ?? (dates.length ? 'red' : 'slate')
     const title = extractTitle(text, dates[0]?.raw, timeInfo.raw)
     const wantsHighlight = /\bhighlight\b/.test(t) && !/\b(remove|clear|no)\b/.test(t)
-    const task = createTask(userId, {
+    const task = await createTask(userId, {
       title,
       date,
       time: timeInfo.time,
       color,
       notes: '',
     })
-    if (wantsHighlight) upsertHighlight(userId, date, color)
+    if (wantsHighlight) await upsertHighlight(userId, date, color)
     const when = `${prettyDate(date)}${timeInfo.time ? ` at ${formatTime(timeInfo.time)}` : ''}`
     return {
       reply: `Done — scheduled **${title}** for **${when}**${wantsHighlight ? ` and highlighted the date in **${color}**` : ''}.`,
@@ -827,13 +827,13 @@ export async function llmAnswer(message, summary) {
   }
 }
 
-export function workspaceSummary(userId, ref) {
-  const tasks = many(
+export async function workspaceSummary(userId, ref) {
+  const tasks = await many(
     'SELECT title, date, time FROM tasks WHERE user_id = ? AND date >= ? ORDER BY date ASC LIMIT 12',
     userId,
     plainDate(addDays(ref, -1)),
   )
-  const events = many(
+  const events = await many(
     'SELECT title, date, status FROM events WHERE user_id = ? ORDER BY date ASC LIMIT 8',
     userId,
   )

@@ -1,16 +1,18 @@
 import { Router } from 'express'
 import multer from 'multer'
-import fs from 'node:fs'
-import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { asyncHandler, decryptBuffer, encryptBuffer, requireAuth, sameOrigin } from '../lib/security.js'
-import { ensureSettings, many, nowIso, one, run, uid, UPLOADS_DIR } from '../db.js'
+import { ensureSettings, many, nowIso, one, run, uid } from '../db.js'
+import { deleteStoredFile, readStoredFile, writeStoredFile } from '../lib/storage.js'
 import { mapPdf } from '../lib/mappers.js'
 
 const router = Router()
 router.use(requireAuth)
 
-const MAX_MB = Math.max(1, Math.min(100, Number(process.env.UPLOAD_MAX_MB) || 25))
+const MAX_MB = Math.max(
+  1,
+  Math.min(100, Number(process.env.UPLOAD_MAX_MB) || (process.env.VERCEL ? 4 : 25)),
+)
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -29,9 +31,9 @@ function getPdf(userId, id) {
   return one('SELECT * FROM pdfs WHERE id = ? AND user_id = ?', id, userId)
 }
 
-function assertOwner(userId, scope, ownerId) {
-  if (scope === 'note') return Boolean(one('SELECT id FROM notes WHERE id = ? AND user_id = ?', ownerId, userId))
-  if (scope === 'event') return Boolean(one('SELECT id FROM events WHERE id = ? AND user_id = ?', ownerId, userId))
+async function assertOwner(userId, scope, ownerId) {
+  if (scope === 'note') return Boolean(await one('SELECT id FROM notes WHERE id = ? AND user_id = ?', ownerId, userId))
+  if (scope === 'event') return Boolean(await one('SELECT id FROM events WHERE id = ? AND user_id = ?', ownerId, userId))
   return true
 }
 
@@ -39,12 +41,13 @@ function asciiFallback(name) {
   return String(name).replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
 }
 
-function sendPdf(res, row, disposition = 'inline') {
-  const filePath = path.join(UPLOADS_DIR, row.stored_name)
-  if (!fs.existsSync(filePath)) {
-    return res.status(410).json({ error: 'This file is no longer available on disk.' })
+async function sendPdf(res, row, disposition = 'inline') {
+  let encrypted
+  try {
+    encrypted = await readStoredFile(row.stored_name)
+  } catch {
+    return res.status(410).json({ error: 'This file is no longer available in storage.' })
   }
-  const encrypted = fs.readFileSync(filePath)
   let buffer
   try {
     buffer = decryptBuffer(encrypted, row.iv, row.tag)
@@ -64,29 +67,35 @@ function sendPdf(res, row, disposition = 'inline') {
 /** Public download route — mounted separately in index.js. */
 export const shareRouter = Router()
 
-shareRouter.get('/:token', (req, res) => {
-  const share = one('SELECT * FROM pdf_shares WHERE token = ?', req.params.token)
-  if (!share) return res.status(404).json({ error: 'This share link is invalid.' })
-  if (new Date(share.expires_at).getTime() < Date.now()) {
-    run('DELETE FROM pdf_shares WHERE token = ?', req.params.token)
-    return res.status(410).json({ error: 'This share link has expired.' })
-  }
-  const row = one('SELECT * FROM pdfs WHERE id = ?', share.pdf_id)
-  if (!row) return res.status(404).json({ error: 'The shared file was removed.' })
-  const download = req.query.download === '1' || req.query.download === 'true'
-  return sendPdf(res, row, download ? 'attachment' : 'inline')
-})
+shareRouter.get(
+  '/:token',
+  asyncHandler(async (req, res) => {
+    const share = await one('SELECT * FROM pdf_shares WHERE token = ?', req.params.token)
+    if (!share) return res.status(404).json({ error: 'This share link is invalid.' })
+    if (new Date(share.expires_at).getTime() < Date.now()) {
+      await run('DELETE FROM pdf_shares WHERE token = ?', req.params.token)
+      return res.status(410).json({ error: 'This share link has expired.' })
+    }
+    const row = await one('SELECT * FROM pdfs WHERE id = ?', share.pdf_id)
+    if (!row) return res.status(404).json({ error: 'The shared file was removed.' })
+    const download = req.query.download === '1' || req.query.download === 'true'
+    return sendPdf(res, row, download ? 'attachment' : 'inline')
+  }),
+)
 
 /* ------------------------------------------------------------------ */
 /*  Authenticated PDF routes                                           */
 /* ------------------------------------------------------------------ */
 
-router.get('/', (req, res) => {
-  res.json({
-    pdfs: many('SELECT * FROM pdfs WHERE user_id = ? ORDER BY created_at DESC', req.user.id).map(mapPdf),
-    maxMb: MAX_MB,
-  })
-})
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    res.json({
+      pdfs: (await many('SELECT * FROM pdfs WHERE user_id = ? ORDER BY created_at DESC', req.user.id)).map(mapPdf),
+      maxMb: MAX_MB,
+    })
+  }),
+)
 
 router.post(
   '/',
@@ -100,17 +109,16 @@ router.post(
     }
     const scope = SCOPE.has(req.body?.scope) ? req.body.scope : 'vault'
     const ownerId = req.body?.ownerId ? String(req.body.ownerId) : null
-    if (scope !== 'vault' && (!ownerId || !assertOwner(req.user.id, scope, ownerId))) {
+    if (scope !== 'vault' && (!ownerId || !(await assertOwner(req.user.id, scope, ownerId)))) {
       return res.status(400).json({ error: 'That attachment target could not be found.' })
     }
     const rawName = String(req.body?.name || req.file.originalname || 'document.pdf').trim()
     const name = (rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`).slice(0, 160)
     const id = uid()
     const encrypted = encryptBuffer(buffer)
-    const storedName = `${id}.enc`
-    fs.writeFileSync(path.join(UPLOADS_DIR, storedName), encrypted.data, { mode: 0o600 })
+    const storedName = await writeStoredFile(`${id}.enc`, encrypted.data)
     try {
-      run(
+      await run(
         `INSERT INTO pdfs (id, user_id, name, size, mime, stored_name, iv, tag, scope, owner_id, created_at)
          VALUES (?, ?, ?, ?, 'application/pdf', ?, ?, ?, ?, ?, ?)`,
         id,
@@ -125,29 +133,28 @@ router.post(
         nowIso(),
       )
     } catch (error) {
-      try {
-        fs.unlinkSync(path.join(UPLOADS_DIR, storedName))
-      } catch {
-        /* ignore */
-      }
+      await deleteStoredFile(storedName)
       throw error
     }
-    res.status(201).json({ pdf: mapPdf(getPdf(req.user.id, id)) })
+    res.status(201).json({ pdf: mapPdf(await getPdf(req.user.id, id)) })
   }),
 )
 
-router.get('/:id/file', asyncHandler(async (req, res) => {
-  const row = getPdf(req.user.id, req.params.id)
-  if (!row) return res.status(404).json({ error: 'That PDF could not be found.' })
-  const disposition = req.query.download === '1' ? 'attachment' : 'inline'
-  return sendPdf(res, row, disposition)
-}))
+router.get(
+  '/:id/file',
+  asyncHandler(async (req, res) => {
+    const row = await getPdf(req.user.id, req.params.id)
+    if (!row) return res.status(404).json({ error: 'That PDF could not be found.' })
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline'
+    return sendPdf(res, row, disposition)
+  }),
+)
 
 router.patch(
   '/:id',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    const row = getPdf(req.user.id, req.params.id)
+    const row = await getPdf(req.user.id, req.params.id)
     if (!row) return res.status(404).json({ error: 'That PDF could not be found.' })
     const fields = []
     const params = []
@@ -160,15 +167,15 @@ router.patch(
     if (req.body?.scope !== undefined) {
       const scope = SCOPE.has(req.body.scope) ? req.body.scope : 'vault'
       const ownerId = req.body?.ownerId ? String(req.body.ownerId) : null
-      if (scope !== 'vault' && (!ownerId || !assertOwner(req.user.id, scope, ownerId))) {
+      if (scope !== 'vault' && (!ownerId || !(await assertOwner(req.user.id, scope, ownerId)))) {
         return res.status(400).json({ error: 'That attachment target could not be found.' })
       }
       fields.push('scope = ?', 'owner_id = ?')
       params.push(scope, scope === 'vault' ? null : ownerId)
     }
     if (!fields.length) return res.status(400).json({ error: 'Nothing to update.' })
-    run(`UPDATE pdfs SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
-    res.json({ pdf: mapPdf(getPdf(req.user.id, req.params.id)) })
+    await run(`UPDATE pdfs SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
+    res.json({ pdf: mapPdf(await getPdf(req.user.id, req.params.id)) })
   }),
 )
 
@@ -176,13 +183,13 @@ router.post(
   '/:id/share',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    const row = getPdf(req.user.id, req.params.id)
+    const row = await getPdf(req.user.id, req.params.id)
     if (!row) return res.status(404).json({ error: 'That PDF could not be found.' })
-    const settings = ensureSettings(req.user.id)
+    const settings = await ensureSettings(req.user.id)
     const days = Math.max(1, Math.min(90, Number(settings.share_expiry_days) || 7))
     const token = randomBytes(24).toString('base64url')
     const expiresAt = new Date(Date.now() + days * 86400000).toISOString()
-    run(
+    await run(
       'INSERT INTO pdf_shares (token, pdf_id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
       token,
       row.id,
@@ -199,16 +206,16 @@ router.post(
   }),
 )
 
-router.delete('/:id', sameOrigin, (req, res) => {
-  const row = getPdf(req.user.id, req.params.id)
-  if (!row) return res.status(404).json({ error: 'That PDF could not be found.' })
-  run('DELETE FROM pdfs WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
-  try {
-    fs.unlinkSync(path.join(UPLOADS_DIR, row.stored_name))
-  } catch {
-    /* file already removed */
-  }
-  res.json({ ok: true })
-})
+router.delete(
+  '/:id',
+  sameOrigin,
+  asyncHandler(async (req, res) => {
+    const row = await getPdf(req.user.id, req.params.id)
+    if (!row) return res.status(404).json({ error: 'That PDF could not be found.' })
+    await run('DELETE FROM pdfs WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+    await deleteStoredFile(row.stored_name)
+    res.json({ ok: true })
+  }),
+)
 
 export default router

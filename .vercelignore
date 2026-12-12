@@ -1,0 +1,8 @@
+.data/
+.data-*/
+screenshots/
+*.db
+*.db-shm
+*.db-wal
+desktop.ini
+.env

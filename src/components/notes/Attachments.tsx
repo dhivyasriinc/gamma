@@ -3,6 +3,7 @@ import { Download, FileText, Loader2, Paperclip, Plus, Trash2 } from 'lucide-rea
 import { useWorkspace } from '@/context/WorkspaceContext'
 import { useToast } from '@/context/ToastContext'
 import { downloadPdf } from '@/lib/api'
+import { UPLOAD_LIMIT_BYTES, UPLOAD_LIMIT_MB } from '@/lib/upload'
 import { cn, formatBytes } from '@/lib/utils'
 import type { PdfFile, PdfScope } from '@/types'
 
@@ -28,8 +29,8 @@ export function Attachments({
       toastError('Only PDFs allowed', 'Attach a .pdf file to this item.')
       return
     }
-    if (file.size > 25 * 1024 * 1024) {
-      toastError('File is too large', 'The upload limit is 25 MB.')
+    if (file.size > UPLOAD_LIMIT_BYTES) {
+      toastError('File is too large', `The upload limit is ${UPLOAD_LIMIT_MB} MB.`)
       return
     }
     setBusy(true)

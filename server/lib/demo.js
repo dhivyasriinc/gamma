@@ -8,7 +8,7 @@ const day = (offset) => format(new Date(Date.now() + offset * 24 * 60 * 60 * 100
  * Deliberately leaves credentials empty — those must be created under the
  * user's own vault PIN.
  */
-export function seedWorkspace(userId) {
+export async function seedWorkspace(userId) {
   const stamp = nowIso()
   const today = startOfDay(new Date())
 
@@ -21,7 +21,7 @@ export function seedWorkspace(userId) {
     ['Gym — leg day', 2, '07:00', 'green', 'normal'],
   ]
   for (const [title, offset, time, color, priority] of tasks) {
-    run(
+    await run(
       `INSERT INTO tasks (id, user_id, title, notes, date, time, color, priority, done, created_at, updated_at)
        VALUES (?, ?, ?, '', ?, ?, ?, ?, 0, ?, ?)`,
       uid(),
@@ -43,7 +43,7 @@ export function seedWorkspace(userId) {
     [2, 'green', 'Gym streak'],
   ]
   for (const [offset, color, label] of highlights) {
-    run(
+    await run(
       `INSERT INTO highlights (id, user_id, date, color, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, date) DO NOTHING`,
       uid(),
@@ -61,8 +61,8 @@ export function seedWorkspace(userId) {
     'Cleared the inbox',
     'Morning walk + 8k steps',
   ]
-  done.forEach((text, index) => {
-    run(
+  for (const [index, text] of done.entries()) {
+    await run(
       'INSERT INTO done_items (id, user_id, text, date, created_at) VALUES (?, ?, ?, ?, ?)',
       uid(),
       userId,
@@ -70,7 +70,7 @@ export function seedWorkspace(userId) {
       day(index === 0 ? 0 : -1),
       stamp,
     )
-  })
+  }
 
   const events = [
     ['HackVerse 2026', 'HackVerse', 5, 'shortlisted', 'Submission deck is due on the 18th.', 'violet'],
@@ -79,7 +79,7 @@ export function seedWorkspace(userId) {
     ['Summer Internship', 'Atlassian', 2, 'upcoming', 'Take-home assignment window opens.', 'amber'],
   ]
   for (const [title, org, offset, status, notes, color] of events) {
-    run(
+    await run(
       `INSERT INTO events (id, user_id, title, org, date, status, notes, color, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       uid(),
@@ -101,7 +101,7 @@ export function seedWorkspace(userId) {
     ['Books to read', '• Designing Data-Intensive Applications\n• The Creative Act\n• Atomic Habits', 'green', 0],
   ]
   for (const [title, body, color, pinned] of notes) {
-    run(
+    await run(
       'INSERT INTO notes (id, user_id, title, body, color, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       uid(),
       userId,
@@ -115,7 +115,7 @@ export function seedWorkspace(userId) {
   }
 }
 
-export function countUserData(userId) {
-  const taskCount = many('SELECT id FROM tasks WHERE user_id = ?', userId).length
+export async function countUserData(userId) {
+  const taskCount = (await many('SELECT id FROM tasks WHERE user_id = ?', userId)).length
   return taskCount
 }

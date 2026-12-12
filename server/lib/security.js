@@ -31,7 +31,15 @@ function loadSecret() {
     /* create below */
   }
   const generated = randomBytes(48).toString('base64url')
-  fs.writeFileSync(file, generated, { mode: 0o600 })
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true })
+    fs.writeFileSync(file, generated, { mode: 0o600 })
+  } catch {
+    throw new Error(
+      'JWT_SECRET is required when the filesystem is read-only (for example on Vercel). ' +
+        'Set JWT_SECRET to a long random string in your environment.',
+    )
+  }
   return generated
 }
 
@@ -132,11 +140,14 @@ export function requireAuth(req, res, next) {
   const token = readCookie(req, SESSION_COOKIE)
   const payload = verifyToken(token)
   if (!payload) return res.status(401).json({ error: 'Please sign in to continue.' })
-  const row = one('SELECT * FROM users WHERE id = ?', payload.sub)
-  if (!row) return res.status(401).json({ error: 'Your session is no longer valid.' })
-  req.user = publicUser(row)
-  req.userRow = row
-  next()
+  one('SELECT * FROM users WHERE id = ?', payload.sub)
+    .then((row) => {
+      if (!row) return res.status(401).json({ error: 'Your session is no longer valid.' })
+      req.user = publicUser(row)
+      req.userRow = row
+      next()
+    })
+    .catch(next)
 }
 
 export function sameOrigin(req, res, next) {

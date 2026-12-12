@@ -24,6 +24,7 @@ import { ShareSheet } from '@/components/vault/ShareSheet'
 import { useWorkspace } from '@/context/WorkspaceContext'
 import { useToast } from '@/context/ToastContext'
 import { downloadPdf } from '@/lib/api'
+import { UPLOAD_LIMIT_BYTES, UPLOAD_LIMIT_MB } from '@/lib/upload'
 import { cn, formatBytes, shortDate, todayISO } from '@/lib/utils'
 import type { PdfFile, PdfScope } from '@/types'
 
@@ -86,8 +87,8 @@ export function VaultPage() {
         toastError('Not a PDF', `${file.name} was skipped.`)
         continue
       }
-      if (file.size > 25 * 1024 * 1024) {
-        toastError('Too large', `${file.name} is over the 25 MB limit.`)
+      if (file.size > UPLOAD_LIMIT_BYTES) {
+        toastError('Too large', `${file.name} is over the ${UPLOAD_LIMIT_MB} MB limit.`)
         continue
       }
       setUploading((value) => value + 1)
@@ -234,7 +235,7 @@ export function VaultPage() {
         <p className="text-[13px] font-semibold text-ink-900">
           {uploading > 0 ? `Uploading ${uploading} file${uploading === 1 ? '' : 's'}…` : 'Drop a PDF here, or click to browse'}
         </p>
-        <p className="mt-1 text-[11px] text-ink-900/40">Up to 25 MB · PDF only · encrypted before it touches disk</p>
+        <p className="mt-1 text-[11px] text-ink-900/40">Up to {UPLOAD_LIMIT_MB} MB · PDF only · AES-256 encrypted at rest</p>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

@@ -14,22 +14,25 @@ const SHARE_DAYS = new Set([1, 3, 7, 30])
 /*  Vault metadata (the PIN + key never leave the client)              */
 /* ------------------------------------------------------------------ */
 
-router.get('/vault', (req, res) => {
-  const row = one('SELECT * FROM vaults WHERE user_id = ?', req.user.id)
-  if (!row) return res.json({ exists: false })
-  res.json({
-    exists: true,
-    salt: row.salt,
-    verifier: row.verifier,
-    iterations: row.iterations,
-  })
-})
+router.get(
+  '/vault',
+  asyncHandler(async (req, res) => {
+    const row = await one('SELECT * FROM vaults WHERE user_id = ?', req.user.id)
+    if (!row) return res.json({ exists: false })
+    res.json({
+      exists: true,
+      salt: row.salt,
+      verifier: row.verifier,
+      iterations: row.iterations,
+    })
+  }),
+)
 
 router.post(
   '/vault/init',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    if (one('SELECT user_id FROM vaults WHERE user_id = ?', req.user.id)) {
+    if (await one('SELECT user_id FROM vaults WHERE user_id = ?', req.user.id)) {
       return res.status(409).json({ error: 'Your vault PIN is already set. Unlock it instead.' })
     }
     const salt = String(req.body?.salt ?? '')
@@ -40,7 +43,7 @@ router.post(
     if (!Number.isFinite(iterations) || iterations < 100000 || iterations > 1000000) {
       return res.status(400).json({ error: 'Unsupported key derivation strength.' })
     }
-    run(
+    await run(
       'INSERT INTO vaults (user_id, salt, verifier, iterations, created_at) VALUES (?, ?, ?, ?, ?)',
       req.user.id,
       salt,
@@ -59,8 +62,8 @@ router.delete(
     const password = String(req.body?.password ?? '')
     const valid = await verifyPassword(password, req.userRow.password_salt, req.userRow.password_hash)
     if (!valid) return res.status(403).json({ error: 'Password confirmation failed.' })
-    run('DELETE FROM credentials WHERE user_id = ?', req.user.id)
-    run('DELETE FROM vaults WHERE user_id = ?', req.user.id)
+    await run('DELETE FROM credentials WHERE user_id = ?', req.user.id)
+    await run('DELETE FROM vaults WHERE user_id = ?', req.user.id)
     res.json({ ok: true })
   }),
 )
@@ -69,17 +72,22 @@ router.delete(
 /*  Encrypted credential blobs                                         */
 /* ------------------------------------------------------------------ */
 
-router.get('/credentials', (req, res) => {
-  res.json({
-    credentials: many('SELECT * FROM credentials WHERE user_id = ? ORDER BY updated_at DESC', req.user.id).map(mapCredential),
-  })
-})
+router.get(
+  '/credentials',
+  asyncHandler(async (req, res) => {
+    res.json({
+      credentials: (await many('SELECT * FROM credentials WHERE user_id = ? ORDER BY updated_at DESC', req.user.id)).map(
+        mapCredential,
+      ),
+    })
+  }),
+)
 
 router.post(
   '/credentials',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    if (!one('SELECT user_id FROM vaults WHERE user_id = ?', req.user.id)) {
+    if (!await one('SELECT user_id FROM vaults WHERE user_id = ?', req.user.id)) {
       return res.status(409).json({ error: 'Set up your vault PIN before saving a credential.' })
     }
     const label = String(req.body?.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
@@ -90,7 +98,7 @@ router.post(
     }
     const stamp = nowIso()
     const id = uid()
-    run(
+    await run(
       'INSERT INTO credentials (id, user_id, label, blob, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
       id,
       req.user.id,
@@ -99,7 +107,7 @@ router.post(
       stamp,
       stamp,
     )
-    res.status(201).json({ credential: mapCredential(one('SELECT * FROM credentials WHERE id = ? AND user_id = ?', id, req.user.id)) })
+    res.status(201).json({ credential: mapCredential(await one('SELECT * FROM credentials WHERE id = ? AND user_id = ?', id, req.user.id)) })
   }),
 )
 
@@ -107,7 +115,7 @@ router.patch(
   '/credentials/:id',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    const existing = one('SELECT * FROM credentials WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+    const existing = await one('SELECT * FROM credentials WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
     if (!existing) return res.status(404).json({ error: 'That credential no longer exists.' })
     const fields = []
     const params = []
@@ -126,30 +134,33 @@ router.patch(
     if (!fields.length) return res.status(400).json({ error: 'Nothing to update.' })
     fields.push('updated_at = ?')
     params.push(nowIso())
-    run(`UPDATE credentials SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
-    res.json({ credential: mapCredential(one('SELECT * FROM credentials WHERE id = ? AND user_id = ?', req.params.id, req.user.id)) })
+    await run(`UPDATE credentials SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
+    res.json({ credential: mapCredential(await one('SELECT * FROM credentials WHERE id = ? AND user_id = ?', req.params.id, req.user.id)) })
   }),
 )
 
-router.delete('/credentials/:id', sameOrigin, (req, res) => {
-  const result = run('DELETE FROM credentials WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+router.delete('/credentials/:id', sameOrigin, asyncHandler(async (req, res) => {
+  const result = await run('DELETE FROM credentials WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
   if (!result.changes) return res.status(404).json({ error: 'That credential no longer exists.' })
   res.json({ ok: true })
-})
+}))
 
 /* ------------------------------------------------------------------ */
 /*  Settings                                                           */
 /* ------------------------------------------------------------------ */
 
-router.get('/settings', (req, res) => {
-  res.json({ settings: mapSettings(ensureSettings(req.user.id)) })
-})
+router.get(
+  '/settings',
+  asyncHandler(async (req, res) => {
+    res.json({ settings: mapSettings(await ensureSettings(req.user.id)) })
+  }),
+)
 
 router.patch(
   '/settings',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    ensureSettings(req.user.id)
+    await ensureSettings(req.user.id)
     const fields = []
     const params = []
     if (req.body?.autoLockMinutes !== undefined) {
@@ -165,8 +176,8 @@ router.patch(
       params.push(value)
     }
     if (!fields.length) return res.status(400).json({ error: 'Nothing to update.' })
-    run(`UPDATE settings SET ${fields.join(', ')} WHERE user_id = ?`, ...params, req.user.id)
-    res.json({ settings: mapSettings(ensureSettings(req.user.id)) })
+    await run(`UPDATE settings SET ${fields.join(', ')} WHERE user_id = ?`, ...params, req.user.id)
+    res.json({ settings: mapSettings(await ensureSettings(req.user.id)) })
   }),
 )
 

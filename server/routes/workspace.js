@@ -23,13 +23,13 @@ const isTime = (value) => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d
 const color = (value, fallback = 'slate') => (COLORS.has(value) ? value : fallback)
 const today = () => new Date().toISOString().slice(0, 10)
 
-function getTask(userId, id) {
+async function getTask(userId, id) {
   return one('SELECT * FROM tasks WHERE id = ? AND user_id = ?', id, userId)
 }
-function getEvent(userId, id) {
+async function getEvent(userId, id) {
   return one('SELECT * FROM events WHERE id = ? AND user_id = ?', id, userId)
 }
-function getNote(userId, id) {
+async function getNote(userId, id) {
   return one('SELECT * FROM notes WHERE id = ? AND user_id = ?', id, userId)
 }
 
@@ -37,30 +37,33 @@ function getNote(userId, id) {
 /*  Workspace snapshot                                                 */
 /* ------------------------------------------------------------------ */
 
-router.get('/', (req, res) => {
-  const userId = req.user.id
-  const settings = ensureSettings(userId)
-  res.json({
-    user: req.user,
-    settings: {
-      autoLockMinutes: settings.auto_lock_minutes,
-      shareExpiryDays: settings.share_expiry_days,
-    },
-    tasks: many('SELECT * FROM tasks WHERE user_id = ? ORDER BY date ASC, COALESCE(time, \'99:99\') ASC', userId).map(mapTask),
-    highlights: many('SELECT * FROM highlights WHERE user_id = ? ORDER BY date ASC', userId).map(mapHighlight),
-    done: many('SELECT * FROM done_items WHERE user_id = ? ORDER BY date DESC, created_at DESC', userId).map(mapDone),
-    events: many('SELECT * FROM events WHERE user_id = ? ORDER BY date ASC', userId).map(mapEvent),
-    notes: many('SELECT * FROM notes WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC', userId).map(mapNote),
-    pdfs: many('SELECT * FROM pdfs WHERE user_id = ? ORDER BY created_at DESC', userId).map(mapPdf),
-    credentials: many('SELECT * FROM credentials WHERE user_id = ? ORDER BY updated_at DESC', userId).map((row) => ({
-      id: row.id,
-      label: row.label,
-      blob: row.blob,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    })),
-  })
-})
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const userId = req.user.id
+    const settings = await ensureSettings(userId)
+    res.json({
+      user: req.user,
+      settings: {
+        autoLockMinutes: settings.auto_lock_minutes,
+        shareExpiryDays: settings.share_expiry_days,
+      },
+      tasks: (await many('SELECT * FROM tasks WHERE user_id = ? ORDER BY date ASC, COALESCE(time, \'99:99\') ASC', userId)).map(mapTask),
+      highlights: (await many('SELECT * FROM highlights WHERE user_id = ? ORDER BY date ASC', userId)).map(mapHighlight),
+      done: (await many('SELECT * FROM done_items WHERE user_id = ? ORDER BY date DESC, created_at DESC', userId)).map(mapDone),
+      events: (await many('SELECT * FROM events WHERE user_id = ? ORDER BY date ASC', userId)).map(mapEvent),
+      notes: (await many('SELECT * FROM notes WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC', userId)).map(mapNote),
+      pdfs: (await many('SELECT * FROM pdfs WHERE user_id = ? ORDER BY created_at DESC', userId)).map(mapPdf),
+      credentials: (await many('SELECT * FROM credentials WHERE user_id = ? ORDER BY updated_at DESC', userId)).map((row) => ({
+        id: row.id,
+        label: row.label,
+        blob: row.blob,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      })),
+    })
+  }),
+)
 
 /* ------------------------------------------------------------------ */
 /*  Tasks                                                              */
@@ -76,7 +79,7 @@ router.post(
     const time = isTime(req.body?.time) ? req.body.time : null
     const stamp = nowIso()
     const id = uid()
-    run(
+    await run(
       `INSERT INTO tasks (id, user_id, title, notes, date, time, color, priority, done, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       id,
@@ -90,7 +93,7 @@ router.post(
       stamp,
       stamp,
     )
-    res.status(201).json({ task: mapTask(getTask(req.user.id, id)) })
+    res.status(201).json({ task: mapTask(await getTask(req.user.id, id)) })
   }),
 )
 
@@ -98,7 +101,7 @@ router.patch(
   '/tasks/:id',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    const existing = getTask(req.user.id, req.params.id)
+    const existing = await getTask(req.user.id, req.params.id)
     if (!existing) return res.status(404).json({ error: 'That task no longer exists.' })
     const fields = []
     const params = []
@@ -136,13 +139,13 @@ router.patch(
       fields.push('done = ?')
       params.push(body.done ? 1 : 0)
       if (body.done && !existing.done) {
-        const already = one(
+        const already = await one(
           'SELECT id FROM done_items WHERE user_id = ? AND source_id = ?',
           req.user.id,
           existing.id,
         )
         if (!already) {
-          run(
+          await run(
             'INSERT INTO done_items (id, user_id, text, date, source_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
             uid(),
             req.user.id,
@@ -154,24 +157,24 @@ router.patch(
         }
       }
       if (!body.done && existing.done) {
-        run('DELETE FROM done_items WHERE user_id = ? AND source_id = ?', req.user.id, existing.id)
+        await run('DELETE FROM done_items WHERE user_id = ? AND source_id = ?', req.user.id, existing.id)
       }
     }
     if (!fields.length) return res.status(400).json({ error: 'Nothing to update.' })
 
     fields.push('updated_at = ?')
     params.push(nowIso())
-    run(`UPDATE tasks SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
-    res.json({ task: mapTask(getTask(req.user.id, req.params.id)) })
+    await run(`UPDATE tasks SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
+    res.json({ task: mapTask(await getTask(req.user.id, req.params.id)) })
   }),
 )
 
-router.delete('/tasks/:id', sameOrigin, (req, res) => {
-  const result = run('DELETE FROM tasks WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+router.delete('/tasks/:id', sameOrigin, asyncHandler(async (req, res) => {
+  const result = await run('DELETE FROM tasks WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
   if (!result.changes) return res.status(404).json({ error: 'That task no longer exists.' })
-  run('DELETE FROM done_items WHERE user_id = ? AND source_id = ?', req.user.id, req.params.id)
+  await run('DELETE FROM done_items WHERE user_id = ? AND source_id = ?', req.user.id, req.params.id)
   res.json({ ok: true })
-})
+}))
 
 /* ------------------------------------------------------------------ */
 /*  Day highlights                                                     */
@@ -185,7 +188,7 @@ router.put(
     if (!isDate(date)) return res.status(400).json({ error: 'Pick a valid date to highlight.' })
     const tone = color(req.body?.color, 'red')
     const label = cleanText(req.body?.label, 60)
-    run(
+    await run(
       `INSERT INTO highlights (id, user_id, date, color, label, created_at)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, date) DO UPDATE SET color = excluded.color, label = excluded.label`,
@@ -196,15 +199,15 @@ router.put(
       label,
       nowIso(),
     )
-    res.json({ highlight: mapHighlight(one('SELECT * FROM highlights WHERE user_id = ? AND date = ?', req.user.id, date)) })
+    res.json({ highlight: mapHighlight(await one('SELECT * FROM highlights WHERE user_id = ? AND date = ?', req.user.id, date)) })
   }),
 )
 
-router.delete('/highlights/:date', sameOrigin, (req, res) => {
-  const result = run('DELETE FROM highlights WHERE user_id = ? AND date = ?', req.user.id, req.params.date)
+router.delete('/highlights/:date', sameOrigin, asyncHandler(async (req, res) => {
+  const result = await run('DELETE FROM highlights WHERE user_id = ? AND date = ?', req.user.id, req.params.date)
   if (!result.changes) return res.status(404).json({ error: 'No highlight on that date.' })
   res.json({ ok: true })
-})
+}))
 
 /* ------------------------------------------------------------------ */
 /*  Things I Done                                                      */
@@ -218,7 +221,7 @@ router.post(
     if (!text) return res.status(400).json({ error: 'What did you get done?' })
     const date = isDate(req.body?.date) ? req.body.date : today()
     const id = uid()
-    run(
+    await run(
       'INSERT INTO done_items (id, user_id, text, date, source_id, created_at) VALUES (?, ?, ?, ?, NULL, ?)',
       id,
       req.user.id,
@@ -226,7 +229,7 @@ router.post(
       date,
       nowIso(),
     )
-    res.status(201).json({ item: mapDone(one('SELECT * FROM done_items WHERE id = ? AND user_id = ?', id, req.user.id)) })
+    res.status(201).json({ item: mapDone(await one('SELECT * FROM done_items WHERE id = ? AND user_id = ?', id, req.user.id)) })
   }),
 )
 
@@ -236,17 +239,17 @@ router.patch(
   asyncHandler(async (req, res) => {
     const text = cleanText(req.body?.text, 280)
     if (!text) return res.status(400).json({ error: 'Keep the entry short and readable.' })
-    const result = run('UPDATE done_items SET text = ? WHERE id = ? AND user_id = ?', text, req.params.id, req.user.id)
+    const result = await run('UPDATE done_items SET text = ? WHERE id = ? AND user_id = ?', text, req.params.id, req.user.id)
     if (!result.changes) return res.status(404).json({ error: 'That entry no longer exists.' })
-    res.json({ item: mapDone(one('SELECT * FROM done_items WHERE id = ? AND user_id = ?', req.params.id, req.user.id)) })
+    res.json({ item: mapDone(await one('SELECT * FROM done_items WHERE id = ? AND user_id = ?', req.params.id, req.user.id)) })
   }),
 )
 
-router.delete('/done/:id', sameOrigin, (req, res) => {
-  const result = run('DELETE FROM done_items WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+router.delete('/done/:id', sameOrigin, asyncHandler(async (req, res) => {
+  const result = await run('DELETE FROM done_items WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
   if (!result.changes) return res.status(404).json({ error: 'That entry no longer exists.' })
   res.json({ ok: true })
-})
+}))
 
 /* ------------------------------------------------------------------ */
 /*  Events Applied                                                     */
@@ -275,7 +278,7 @@ router.post(
     if (!data.title) return res.status(400).json({ error: 'Add an event or application title.' })
     const stamp = nowIso()
     const id = uid()
-    run(
+    await run(
       `INSERT INTO events (id, user_id, title, org, date, status, notes, color, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
@@ -289,7 +292,7 @@ router.post(
       stamp,
       stamp,
     )
-    res.status(201).json({ event: mapEvent(getEvent(req.user.id, id)) })
+    res.status(201).json({ event: mapEvent(await getEvent(req.user.id, id)) })
   }),
 )
 
@@ -297,7 +300,7 @@ router.patch(
   '/events/:id',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    const existing = getEvent(req.user.id, req.params.id)
+    const existing = await getEvent(req.user.id, req.params.id)
     if (!existing) return res.status(404).json({ error: 'That event no longer exists.' })
     const data = eventInput(req.body ?? {}, true)
     if (data.title !== undefined && !data.title) return res.status(400).json({ error: 'Add an event title.' })
@@ -310,17 +313,17 @@ router.patch(
     if (!fields.length) return res.status(400).json({ error: 'Nothing to update.' })
     fields.push('updated_at = ?')
     params.push(nowIso())
-    run(`UPDATE events SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
-    res.json({ event: mapEvent(getEvent(req.user.id, req.params.id)) })
+    await run(`UPDATE events SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
+    res.json({ event: mapEvent(await getEvent(req.user.id, req.params.id)) })
   }),
 )
 
-router.delete('/events/:id', sameOrigin, (req, res) => {
-  const result = run('DELETE FROM events WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+router.delete('/events/:id', sameOrigin, asyncHandler(async (req, res) => {
+  const result = await run('DELETE FROM events WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
   if (!result.changes) return res.status(404).json({ error: 'That event no longer exists.' })
-  run("UPDATE pdfs SET scope = 'vault', owner_id = NULL WHERE user_id = ? AND scope = 'event' AND owner_id = ?", req.user.id, req.params.id)
+  await run("UPDATE pdfs SET scope = 'vault', owner_id = NULL WHERE user_id = ? AND scope = 'event' AND owner_id = ?", req.user.id, req.params.id)
   res.json({ ok: true })
-})
+}))
 
 /* ------------------------------------------------------------------ */
 /*  Short notes                                                        */
@@ -335,7 +338,7 @@ router.post(
     if (!title && !body) return res.status(400).json({ error: 'Add a title or a few words first.' })
     const stamp = nowIso()
     const id = uid()
-    run(
+    await run(
       'INSERT INTO notes (id, user_id, title, body, color, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       id,
       req.user.id,
@@ -346,7 +349,7 @@ router.post(
       stamp,
       stamp,
     )
-    res.status(201).json({ note: mapNote(getNote(req.user.id, id)) })
+    res.status(201).json({ note: mapNote(await getNote(req.user.id, id)) })
   }),
 )
 
@@ -354,7 +357,7 @@ router.patch(
   '/notes/:id',
   sameOrigin,
   asyncHandler(async (req, res) => {
-    const existing = getNote(req.user.id, req.params.id)
+    const existing = await getNote(req.user.id, req.params.id)
     if (!existing) return res.status(404).json({ error: 'That note no longer exists.' })
     const fields = []
     const params = []
@@ -378,23 +381,23 @@ router.patch(
     if (!fields.length) return res.status(400).json({ error: 'Nothing to update.' })
     fields.push('updated_at = ?')
     params.push(nowIso())
-    run(`UPDATE notes SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
-    res.json({ note: mapNote(getNote(req.user.id, req.params.id)) })
+    await run(`UPDATE notes SET ${fields.join(', ')} WHERE id = ? AND user_id = ?`, ...params, req.params.id, req.user.id)
+    res.json({ note: mapNote(await getNote(req.user.id, req.params.id)) })
   }),
 )
 
-router.delete('/notes/:id', sameOrigin, (req, res) => {
-  const result = run('DELETE FROM notes WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
+router.delete('/notes/:id', sameOrigin, asyncHandler(async (req, res) => {
+  const result = await run('DELETE FROM notes WHERE id = ? AND user_id = ?', req.params.id, req.user.id)
   if (!result.changes) return res.status(404).json({ error: 'That note no longer exists.' })
-  run("UPDATE pdfs SET scope = 'vault', owner_id = NULL WHERE user_id = ? AND scope = 'note' AND owner_id = ?", req.user.id, req.params.id)
+  await run("UPDATE pdfs SET scope = 'vault', owner_id = NULL WHERE user_id = ? AND scope = 'note' AND owner_id = ?", req.user.id, req.params.id)
   res.json({ ok: true })
-})
+}))
 
 /* ------------------------------------------------------------------ */
 /*  Global search                                                      */
 /* ------------------------------------------------------------------ */
 
-router.get('/search', (req, res) => {
+router.get('/search', asyncHandler(async (req, res) => {
   const q = String(req.query.q ?? '').trim().slice(0, 80)
   if (q.length < 2) return res.json({ results: [] })
   const term = `%${q.replace(/[\\%_]/g, '\\$&')}%`
@@ -402,14 +405,14 @@ router.get('/search', (req, res) => {
   const userId = req.user.id
   const items = []
 
-  const tasks = many(
+  const tasks = await many(
     `SELECT id, title, date FROM tasks WHERE user_id = ? AND lower(title) ${like} ORDER BY date DESC LIMIT 5`,
     userId,
     term.toLowerCase(),
   )
   tasks.forEach((row) => items.push({ type: 'task', id: row.id, title: row.title, subtitle: row.date, date: row.date }))
 
-  const events = many(
+  const events = await many(
     `SELECT id, title, date, status FROM events WHERE user_id = ? AND (lower(title) ${like} OR lower(org) ${like}) ORDER BY date DESC LIMIT 4`,
     userId,
     term.toLowerCase(),
@@ -417,7 +420,7 @@ router.get('/search', (req, res) => {
   )
   events.forEach((row) => items.push({ type: 'event', id: row.id, title: row.title, subtitle: `${row.status} · ${row.date}`, date: row.date }))
 
-  const notes = many(
+  const notes = await many(
     `SELECT id, title, body FROM notes WHERE user_id = ? AND (lower(title) ${like} OR lower(body) ${like}) ORDER BY updated_at DESC LIMIT 4`,
     userId,
     term.toLowerCase(),
@@ -425,14 +428,14 @@ router.get('/search', (req, res) => {
   )
   notes.forEach((row) => items.push({ type: 'note', id: row.id, title: row.title || 'Untitled note', subtitle: row.body.slice(0, 80) }))
 
-  const pdfs = many(
+  const pdfs = await many(
     `SELECT id, name, size FROM pdfs WHERE user_id = ? AND lower(name) ${like} ORDER BY created_at DESC LIMIT 4`,
     userId,
     term.toLowerCase(),
   )
   pdfs.forEach((row) => items.push({ type: 'pdf', id: row.id, title: row.name, subtitle: `${Math.max(1, Math.round(row.size / 1024))} KB` }))
 
-  const done = many(
+  const done = await many(
     `SELECT id, text, date FROM done_items WHERE user_id = ? AND lower(text) ${like} ORDER BY date DESC LIMIT 3`,
     userId,
     term.toLowerCase(),
@@ -440,6 +443,6 @@ router.get('/search', (req, res) => {
   done.forEach((row) => items.push({ type: 'done', id: row.id, title: row.text, subtitle: row.date, date: row.date }))
 
   res.json({ results: items })
-})
+}))
 
 export default router

@@ -7,15 +7,18 @@ import { llmAnswer, runAssistant, workspaceSummary } from '../lib/ai.js'
 const router = Router()
 router.use(requireAuth)
 
-router.get('/', (req, res) => {
-  const rows = many(
-    `SELECT * FROM (
-       SELECT rowid AS seq, * FROM chat_messages WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 120
-     ) ORDER BY created_at ASC, seq ASC`,
-    req.user.id,
-  )
-  res.json({ messages: rows.map(mapChat) })
-})
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const rows = await many(
+      `SELECT * FROM (
+         SELECT rowid AS seq, * FROM chat_messages WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 120
+       ) ORDER BY created_at ASC, seq ASC`,
+      req.user.id,
+    )
+    res.json({ messages: rows.map(mapChat) })
+  }),
+)
 
 router.post(
   '/',
@@ -29,13 +32,13 @@ router.post(
     if (!message) return res.status(400).json({ error: 'Type a message for Gamma.' })
     const localDate = /^\d{4}-\d{2}-\d{2}$/.test(req.body?.localDate) ? req.body.localDate : undefined
 
-    const result = runAssistant({ userId, message, localDate })
+    const result = await runAssistant({ userId, message, localDate })
     let reply = result.reply
     let action = result.action
 
     if (!action && process.env.AI_LLM_ENABLED === 'true') {
       const ref = localDate ? new Date(`${localDate}T00:00:00`) : new Date()
-      const enhanced = await llmAnswer(message, workspaceSummary(userId, ref))
+      const enhanced = await llmAnswer(message, await workspaceSummary(userId, ref))
       if (enhanced) reply = enhanced
     }
 
@@ -56,7 +59,7 @@ router.post(
       action: action ? JSON.stringify(action) : null,
       created_at: new Date(Date.now() + 1).toISOString(),
     }
-    run(
+    await run(
       'INSERT INTO chat_messages (id, user_id, role, content, action, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       userMessage.id,
       userId,
@@ -65,7 +68,7 @@ router.post(
       null,
       userMessage.created_at,
     )
-    run(
+    await run(
       'INSERT INTO chat_messages (id, user_id, role, content, action, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       assistantMessage.id,
       userId,
@@ -75,7 +78,7 @@ router.post(
       assistantMessage.created_at,
     )
     // Keep the transcript small and fast.
-    run(
+    await run(
       `DELETE FROM chat_messages WHERE user_id = ? AND id NOT IN (
          SELECT id FROM chat_messages WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200
        )`,
@@ -92,9 +95,9 @@ router.post(
   }),
 )
 
-router.delete('/', sameOrigin, (req, res) => {
-  run('DELETE FROM chat_messages WHERE user_id = ?', req.user.id)
+router.delete('/', sameOrigin, asyncHandler(async (req, res) => {
+  await run('DELETE FROM chat_messages WHERE user_id = ?', req.user.id)
   res.json({ ok: true })
-})
+}))
 
 export default router

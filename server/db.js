@@ -1,7 +1,9 @@
-import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
+
+const require = createRequire(import.meta.url)
 
 const ROOT = process.cwd()
 export const DATA_DIR = process.env.DATA_DIR
@@ -9,16 +11,15 @@ export const DATA_DIR = process.env.DATA_DIR
   : path.join(ROOT, '.data')
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads')
 
-fs.mkdirSync(DATA_DIR, { recursive: true })
-fs.mkdirSync(UPLOADS_DIR, { recursive: true })
+/**
+ * When TURSO_DATABASE_URL is present we run against hosted libSQL (Turso)
+ * so the app survives on serverless platforms with no persistent disk.
+ * Otherwise we keep using the local, built-in SQLite driver for development.
+ */
+const TURSO_URL = String(process.env.TURSO_DATABASE_URL || '').trim()
+export const usingRemoteDb = Boolean(TURSO_URL)
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'gamma.db'))
-
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA busy_timeout = 5000;
-
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS users (
     id            TEXT PRIMARY KEY,
     name          TEXT NOT NULL,
@@ -144,23 +145,101 @@ db.exec(`
     share_expiry_days INTEGER NOT NULL DEFAULT 7,
     created_at        TEXT NOT NULL
   );
-`)
+`
+
+let localDb = null
+let remoteClient = null
+let ready = null
+
+function initLocal() {
+  fs.mkdirSync(DATA_DIR, { recursive: true })
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true })
+  const { DatabaseSync } = require('node:sqlite')
+  localDb = new DatabaseSync(path.join(DATA_DIR, 'gamma.db'))
+  localDb.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+    ${SCHEMA}
+  `)
+}
+
+async function initRemote() {
+  const { createClient } = await import('@libsql/client')
+  remoteClient = createClient({
+    url: TURSO_URL,
+    authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+  })
+  await remoteClient.executeMultiple(SCHEMA)
+}
+
+/** Resolves once the schema exists and the driver is ready. */
+export function initDb() {
+  if (!ready) ready = usingRemoteDb ? initRemote() : Promise.resolve(initLocal())
+  return ready
+}
+
+// Kick off initialisation eagerly; every query awaits it anyway.
+initDb().catch((error) => {
+  console.error('[gamma] database initialisation failed:', error)
+})
+
+const normalise = (value) => (value === undefined ? null : value)
+
+async function remote(query, params) {
+  await initDb()
+  return remoteClient.execute({ sql: query, args: params.map(normalise) })
+}
+
+/** Returns the first row (object) or undefined. */
+export async function one(sql, ...params) {
+  if (usingRemoteDb) {
+    const result = await remote(sql, params)
+    return result.rows[0] ?? undefined
+  }
+  await initDb()
+  return localDb.prepare(sql).get(...params)
+}
+
+/** Returns every matching row. */
+export async function many(sql, ...params) {
+  if (usingRemoteDb) {
+    const result = await remote(sql, params)
+    return Array.from(result.rows)
+  }
+  await initDb()
+  return localDb.prepare(sql).all(...params)
+}
+
+/** Executes a statement and reports how many rows changed. */
+export async function run(sql, ...params) {
+  if (usingRemoteDb) {
+    const result = await remote(sql, params)
+    return {
+      changes: Number(result.rowsAffected || 0),
+      lastInsertRowid: result.lastInsertRowid,
+    }
+  }
+  await initDb()
+  return localDb.prepare(sql).run(...params)
+}
 
 export const nowIso = () => new Date().toISOString()
 export const uid = () => randomUUID()
 
-export const one = (sql, ...params) => db.prepare(sql).get(...params)
-export const many = (sql, ...params) => db.prepare(sql).all(...params)
-export const run = (sql, ...params) => db.prepare(sql).run(...params)
-
-export function ensureSettings(userId) {
-  const existing = one('SELECT * FROM settings WHERE user_id = ?', userId)
+export async function ensureSettings(userId) {
+  const existing = await one('SELECT * FROM settings WHERE user_id = ?', userId)
   if (existing) return existing
-  run(
-    'INSERT INTO settings (user_id, auto_lock_minutes, share_expiry_days, created_at) VALUES (?, 5, 7, ?)',
-    userId,
-    nowIso(),
-  )
+  try {
+    await run(
+      'INSERT INTO settings (user_id, auto_lock_minutes, share_expiry_days, created_at) VALUES (?, 5, 7, ?)',
+      userId,
+      nowIso(),
+    )
+  } catch (error) {
+    // A concurrent request may have inserted it first (UNIQUE on user_id).
+    if (!/unique|constraint/i.test(String(error?.message))) throw error
+  }
   return one('SELECT * FROM settings WHERE user_id = ?', userId)
 }
 

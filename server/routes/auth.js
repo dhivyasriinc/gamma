@@ -1,6 +1,4 @@
 import { Router } from 'express'
-import fs from 'node:fs'
-import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import {
   clearSession,
@@ -14,7 +12,8 @@ import {
   verifyPassword,
   asyncHandler,
 } from '../lib/security.js'
-import { ensureSettings, many, mapSettings, nowIso, one, publicUser, run, uid, UPLOADS_DIR } from '../db.js'
+import { ensureSettings, many, mapSettings, nowIso, one, publicUser, run, uid } from '../db.js'
+import { deleteStoredFile } from '../lib/storage.js'
 import { seedWorkspace } from '../lib/demo.js'
 
 const router = Router()
@@ -40,12 +39,12 @@ router.post(
     const password = String(req.body?.password ?? '')
     const error = validateSignup({ name, email, password })
     if (error) return res.status(400).json({ error })
-    if (one('SELECT id FROM users WHERE email = ?', email)) {
+    if (await one('SELECT id FROM users WHERE email = ?', email)) {
       return res.status(409).json({ error: 'An account with this email already exists. Try signing in.' })
     }
     const { hash, salt } = await hashPassword(password)
     const id = uid()
-    run(
+    await run(
       'INSERT INTO users (id, name, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       id,
       name,
@@ -54,9 +53,9 @@ router.post(
       salt,
       nowIso(),
     )
-    ensureSettings(id)
+    await ensureSettings(id)
     createSession(res, id)
-    res.status(201).json({ user: publicUser(one('SELECT * FROM users WHERE id = ?', id)) })
+    res.status(201).json({ user: publicUser(await one('SELECT * FROM users WHERE id = ?', id)) })
   }),
 )
 
@@ -71,10 +70,10 @@ router.post(
     const email = normalizeEmail(req.body?.email).slice(0, 160)
     const password = String(req.body?.password ?? '')
     if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' })
-    const row = one('SELECT * FROM users WHERE email = ?', email)
+    const row = await one('SELECT * FROM users WHERE email = ?', email)
     const valid = row ? await verifyPassword(password, row.password_salt, row.password_hash) : false
     if (!valid) return res.status(401).json({ error: 'Those credentials do not match our records.' })
-    ensureSettings(row.id)
+    await ensureSettings(row.id)
     createSession(res, row.id)
     res.json({ user: publicUser(row) })
   }),
@@ -92,7 +91,7 @@ router.post('/demo', sameOrigin, asyncHandler(async (req, res) => {
   const email = `demo-${randomBytes(5).toString('hex')}@gamma.local`
   const password = randomBytes(18).toString('base64url')
   const { hash, salt } = await hashPassword(password)
-  run(
+  await run(
     'INSERT INTO users (id, name, email, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     id,
     'Demo Explorer',
@@ -101,10 +100,10 @@ router.post('/demo', sameOrigin, asyncHandler(async (req, res) => {
     salt,
     nowIso(),
   )
-  ensureSettings(id)
-  seedWorkspace(id)
+  await ensureSettings(id)
+  await seedWorkspace(id)
   createSession(res, id)
-  res.status(201).json({ user: publicUser(one('SELECT * FROM users WHERE id = ?', id)) })
+  res.status(201).json({ user: publicUser(await one('SELECT * FROM users WHERE id = ?', id)) })
 }))
 
 router.post('/logout', sameOrigin, (req, res) => {
@@ -112,9 +111,13 @@ router.post('/logout', sameOrigin, (req, res) => {
   res.json({ ok: true })
 })
 
-router.get('/me', requireAuth, (req, res) => {
-  res.json({ user: req.user, settings: mapSettings(ensureSettings(req.user.id)) })
-})
+router.get(
+  '/me',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json({ user: req.user, settings: mapSettings(await ensureSettings(req.user.id)) })
+  }),
+)
 
 router.patch(
   '/me',
@@ -134,12 +137,12 @@ router.patch(
       const valid = await verifyPassword(currentPassword, req.userRow.password_salt, req.userRow.password_hash)
       if (!valid) return res.status(403).json({ error: 'Your current password is incorrect.' })
       const { hash, salt } = await hashPassword(newPassword)
-      run('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?', hash, salt, req.user.id)
+      await run('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?', hash, salt, req.user.id)
       // Credentials are end-to-end encrypted with the vault PIN, so a password
       // change does not require re-encryption here.
     }
-    if (name !== undefined) run('UPDATE users SET name = ? WHERE id = ?', name, req.user.id)
-    res.json({ user: publicUser(one('SELECT * FROM users WHERE id = ?', req.user.id)) })
+    if (name !== undefined) await run('UPDATE users SET name = ? WHERE id = ?', name, req.user.id)
+    res.json({ user: publicUser(await one('SELECT * FROM users WHERE id = ?', req.user.id)) })
   }),
 )
 
@@ -151,33 +154,33 @@ router.delete(
     const password = String(req.body?.password ?? '')
     const valid = await verifyPassword(password, req.userRow.password_salt, req.userRow.password_hash)
     if (!valid) return res.status(403).json({ error: 'Password confirmation failed.' })
-    const files = many('SELECT stored_name FROM pdfs WHERE user_id = ?', req.user.id)
+    const files = await many('SELECT stored_name FROM pdfs WHERE user_id = ?', req.user.id)
     for (const file of files) {
-      try {
-        fs.unlinkSync(path.join(UPLOADS_DIR, file.stored_name))
-      } catch {
-        /* already gone */
-      }
+      await deleteStoredFile(file.stored_name)
     }
-    run('DELETE FROM users WHERE id = ?', req.user.id)
+    await run('DELETE FROM users WHERE id = ?', req.user.id)
     clearSession(res)
     res.json({ ok: true })
   }),
 )
 
-router.get('/export', requireAuth, (req, res) => {
-  const userId = req.user.id
-  const tables = ['tasks', 'highlights', 'done_items', 'events', 'notes', 'pdfs', 'credentials', 'chat_messages']
-  const payload = {
-    exportedAt: nowIso(),
-    user: req.user,
-    settings: mapSettings(ensureSettings(userId)),
-  }
-  for (const table of tables) {
-    payload[table] = many(`SELECT * FROM ${table} WHERE user_id = ?`, userId)
-  }
-  res.setHeader('Content-Disposition', `attachment; filename="gamma-export-${new Date().toISOString().slice(0, 10)}.json"`)
-  res.json(payload)
-})
+router.get(
+  '/export',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const userId = req.user.id
+    const tables = ['tasks', 'highlights', 'done_items', 'events', 'notes', 'pdfs', 'credentials', 'chat_messages']
+    const payload = {
+      exportedAt: nowIso(),
+      user: req.user,
+      settings: mapSettings(await ensureSettings(userId)),
+    }
+    for (const table of tables) {
+      payload[table] = await many(`SELECT * FROM ${table} WHERE user_id = ?`, userId)
+    }
+    res.setHeader('Content-Disposition', `attachment; filename="gamma-export-${new Date().toISOString().slice(0, 10)}.json"`)
+    res.json(payload)
+  }),
+)
 
 export default router

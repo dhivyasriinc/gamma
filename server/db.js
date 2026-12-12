@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
@@ -6,9 +7,18 @@ import { randomUUID } from 'node:crypto'
 const require = createRequire(import.meta.url)
 
 const ROOT = process.cwd()
+const SERVERLESS = Boolean(process.env.VERCEL)
+
+/**
+ * Local development keeps everything under `.data`. Serverless platforms have a
+ * read-only project directory, so if no hosted database is configured we fall
+ * back to the writable (but ephemeral) temp dir just to keep the API bootable.
+ */
 export const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(ROOT, process.env.DATA_DIR)
-  : path.join(ROOT, '.data')
+  : SERVERLESS
+    ? path.join(os.tmpdir(), 'gamma')
+    : path.join(ROOT, '.data')
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads')
 
 /**
@@ -18,6 +28,13 @@ export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads')
  */
 const TURSO_URL = String(process.env.TURSO_DATABASE_URL || '').trim()
 export const usingRemoteDb = Boolean(TURSO_URL)
+
+if (SERVERLESS && !usingRemoteDb) {
+  console.warn(
+    '[gamma] TURSO_DATABASE_URL is not set — using ephemeral SQLite in the temp dir. ' +
+      'Data will not persist between function invocations.',
+  )
+}
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS users (

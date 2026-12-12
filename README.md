@@ -52,7 +52,7 @@ Built with React 18 + TypeScript + Vite on the front end and Express 4 on the ba
 
 ## Quick start
 
-Requirements: **Node.js 22.5+** (Node 24 recommended) and npm. Local development uses the built-in `node:sqlite` module; the hosted build uses Turso instead.
+Requirements: **Node.js 24+** and npm. Local development uses the built-in `node:sqlite` module; the hosted build uses Turso instead.
 
 ```bash
 npm install

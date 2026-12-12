@@ -17,8 +17,11 @@ const ok = (label) => {
   console.log(`  ✓ ${label}`)
 }
 
+const LOCAL_BASE = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(base)
+const BROWSER_ORIGIN = process.env.SMOKE_ORIGIN || (LOCAL_BASE ? 'http://localhost:5173' : base)
+
 async function call(path, { method = 'GET', cookie, body, form, raw = false } = {}) {
-  const headers = { Origin: 'http://localhost:5173' }
+  const headers = { Origin: BROWSER_ORIGIN }
   if (cookie) headers.Cookie = cookie
   let payload
   if (form) {

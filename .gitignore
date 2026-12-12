@@ -9,3 +9,6 @@ Thumbs.db
 *.log
 screenshots
 desktop.ini
+
+.vercel
+.env*

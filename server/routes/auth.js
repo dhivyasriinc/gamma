@@ -31,7 +31,7 @@ router.post(
   sameOrigin,
   asyncHandler(async (req, res) => {
     const ip = req.ip || 'local'
-    if (!rateLimit(`signup:${ip}`, 10, 60 * 60 * 1000)) {
+    if (!rateLimit(`signup:${ip}`, 40, 60 * 60 * 1000)) {
       return res.status(429).json({ error: 'Too many sign-up attempts. Please try again later.' })
     }
     const name = String(req.body?.name ?? '').trim().slice(0, 80)
